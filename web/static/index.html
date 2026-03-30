@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BMC iNET-11A – Data Diode Management</title>
+    <meta name="description" content="Web management interface for BMC iNET-11A Data Diode device">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- Toast Container -->
+<div id="toast-container" class="toast-container"></div>
+
+<!-- ====================================================================
+     LOGIN PAGE
+     ==================================================================== -->
+<div id="login-page" class="login-container">
+    <div class="login-card">
+        <img src="/static/logo.png" alt="BMC" class="login-logo">
+        <div class="logo" data-i18n="login_title">BMC iNET-11A</div>
+        <div class="subtitle" data-i18n="login_subtitle">Quản lý thiết bị truyền dẫn một chiều</div>
+        <div id="login-error" class="login-error"></div>
+        <form onsubmit="handleLogin(event)">
+            <div class="form-group">
+                <label data-i18n="login_username">Tên đăng nhập</label>
+                <input type="text" id="login-username" class="form-control" placeholder="admin" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="login_password">Mật khẩu</label>
+                <input type="password" id="login-password" class="form-control" placeholder="••••••" required>
+            </div>
+            <button type="submit" class="btn btn-primary" style="margin-top:8px" data-i18n="login_btn">Đăng nhập</button>
+        </form>
+        <!-- Language Selector on Login -->
+        <div class="lang-selector-login">
+            <select id="lang-select-login" class="lang-select" onchange="setLanguage(this.value)">
+                <option value="vi">🇻🇳 Tiếng Việt</option>
+                <option value="en">🇬🇧 English</option>
+            </select>
+        </div>
+    </div>
+</div>
+
+<!-- ====================================================================
+     DASHBOARD
+     ==================================================================== -->
+<div id="dashboard" class="dashboard">
+
+    <!-- Header with horizontal nav -->
+    <div class="topbar">
+        <div class="brand">
+            <img src="/static/logo.png" alt="BMC" class="header-logo">
+            <div>
+                <div class="brand-name">BMC iNET-11A</div>
+                <div class="brand-sub" data-i18n="brand_sub">Quản lý thiết bị truyền dẫn một chiều</div>
+            </div>
+        </div>
+        <!-- Horizontal Navigation Tabs -->
+        <div class="top-nav">
+            <div class="top-nav-item active" data-nav="dashboard" onclick="switchTab('dashboard')">
+                <span>📡</span> <span data-i18n="nav_dashboard">Dashboard</span>
+            </div>
+            <div class="top-nav-item" data-nav="logs" onclick="switchTab('logs')">
+                <span>📋</span> <span data-i18n="nav_logs">Logs</span>
+            </div>
+            <div class="top-nav-item has-dropdown" data-nav="config" onclick="switchTab('config')">
+                <span>⚙️</span> <span data-i18n="nav_config">Configuration</span>
+                <span class="dropdown-arrow">▾</span>
+            </div>
+        </div>
+        <div class="topbar-actions">
+            <select id="lang-select" class="lang-select" onchange="setLanguage(this.value)">
+                <option value="vi">🇻🇳 Tiếng Việt</option>
+                <option value="en">🇬🇧 English</option>
+            </select>
+            <span class="user-info">👤 <span id="user-display"></span></span>
+            <button class="btn btn-outline btn-sm" onclick="showChangePasswordModal()" data-i18n="change_password">Đổi mật khẩu</button>
+            <button class="btn btn-outline btn-sm" onclick="handleLogout()" data-i18n="logout">Đăng xuất</button>
+        </div>
+    </div>
+
+    <!-- Config sub-navigation (shown when Configuration tab is active) -->
+    <div class="sub-nav" id="config-sub-nav" style="display:none">
+        <div class="sub-nav-item active" data-page="services" onclick="navigateTo('services')">
+            <span data-i18n="nav_services">Dịch vụ</span>
+        </div>
+        <div class="sub-nav-item" data-page="file-config" onclick="navigateTo('file-config')">
+            <span data-i18n="nav_file_config">Truyền File</span>
+        </div>
+        <div class="sub-nav-item" data-page="users" onclick="navigateTo('users')">
+            <span data-i18n="nav_users">Tài khoản</span>
+        </div>
+        <div class="sub-nav-item" data-page="tcp-config" onclick="navigateTo('tcp-config')">
+            <span>TCP</span>
+        </div>
+        <div class="sub-nav-item" data-page="udp-config" onclick="navigateTo('udp-config')">
+            <span>UDP</span>
+        </div>
+        <div class="sub-nav-item" data-page="video-config" onclick="navigateTo('video-config')">
+            <span>Video</span>
+        </div>
+        <div class="sub-nav-item" data-page="syslog-config" onclick="navigateTo('syslog-config')">
+            <span>SysLog</span>
+        </div>
+        <div class="sub-nav-item" data-page="snmptrap-config" onclick="navigateTo('snmptrap-config')">
+            <span>SNMP</span>
+        </div>
+        <div class="sub-nav-item" data-page="qos-config" onclick="navigateTo('qos-config')">
+            <span>QoS</span>
+        </div>
+    </div>
+
+    <div class="main-content">
+        <!-- Content (full width, no sidebar) -->
+        <div class="content">
+
+            <!-- ============================================================
+                 PAGE: Dashboard (Device Overview)
+                 ============================================================ -->
+            <div id="page-device" class="page active">
+                <!-- 3-Column Device Diagram -->
+                <div class="device-panel">
+                    <!-- TX (Input) Column -->
+                    <div class="device-col device-col-tx">
+                        <div class="device-col-header" data-i18n="tx_header">TX — Đầu vào</div>
+                        <div id="tx-service-list">
+                            <!-- Rendered by JS -->
+                        </div>
+                    </div>
+
+                    <!-- Center: SVG Device Diagram -->
+                    <div class="device-col device-col-center">
+                        <div class="device-diagram-container" id="device-svg">
+                            <!-- SVG rendered by JS -->
+                        </div>
+                    </div>
+
+                    <!-- RX (Output) Column -->
+                    <div class="device-col device-col-rx">
+                        <div class="device-col-header" data-i18n="rx_header">RX — Đầu ra</div>
+                        <div id="rx-service-list">
+                            <!-- Rendered by JS -->
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-value" id="stat-files-today">0</div>
+                        <div class="stat-label" data-i18n="stat_files_today">File truyền hôm nay</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value" id="stat-bytes-today">0 B</div>
+                        <div class="stat-label" data-i18n="stat_bytes_today">Dung lượng hôm nay</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value" id="stat-total-files">0</div>
+                        <div class="stat-label" data-i18n="stat_total_files">Tổng file đã truyền</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: Services
+                 ============================================================ -->
+            <div id="page-services" class="page">
+                <h1 class="page-title" data-i18n="page_services">Quản lý Dịch vụ</h1>
+                <div class="card">
+                    <div id="services-list" data-i18n="loading">Đang tải...</div>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: Users
+                 ============================================================ -->
+            <div id="page-users" class="page">
+                <h1 class="page-title" data-i18n="page_users">Quản lý Người dùng</h1>
+                <div style="margin-bottom:16px">
+                    <button class="btn btn-success" onclick="showAddUserModal()" data-i18n="add_user">+ Thêm User</button>
+                </div>
+                <div class="card" style="padding:0;overflow:hidden">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th data-i18n="th_username">Username</th>
+                                <th data-i18n="th_service_type">Loại dịch vụ</th>
+                                <th data-i18n="th_home_dir" style="display:none">Home Directory</th>
+                                <th data-i18n="th_created">Ngày tạo</th>
+                                <th data-i18n="th_actions">Thao tác</th>
+                            </tr>
+                        </thead>
+                        <tbody id="users-tbody">
+                            <tr><td colspan="4" style="text-align:center;color:var(--text-muted)" data-i18n="loading">Đang tải...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: File Transfer — Config
+                 ============================================================ -->
+            <div id="page-file-config" class="page">
+                <h1 class="page-title" data-i18n="page_file_config">Cấu hình truyền file</h1>
+                <form onsubmit="handleSaveFileConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title" data-i18n="config_ftp_title">Cấu hình kết nối Server đích</div>
+                        <!-- Protocol Selection -->
+                        <div class="form-group">
+                            <label data-i18n="config_protocol">Giao thức</label>
+                            <div style="display:flex;gap:16px;margin-top:4px">
+                                <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                                    <input type="radio" name="ftp-protocol" value="ftp" checked onchange="toggleProtocol()">
+                                    <span>FTP</span>
+                                </label>
+                                <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                                    <input type="radio" name="ftp-protocol" value="sftp" onchange="toggleProtocol()">
+                                    <span>SFTP</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="config_host">Host / IP</label>
+                            <input type="text" id="cfg-ftp-host" class="form-control" placeholder="192.168.x.x">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="config_port">Port</label>
+                            <input type="text" id="cfg-ftp-port" class="form-control" placeholder="22">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="config_username">Username</label>
+                            <input type="text" id="cfg-ftp-user" class="form-control" placeholder="ftp_user">
+                        </div>
+                        <!-- Auth Mode (only for SFTP) -->
+                        <div id="sftp-only-fields" style="display:none">
+                            <div class="form-group">
+                                <label data-i18n="config_auth_mode">Phương thức xác thực</label>
+                                <div style="display:flex;gap:16px;margin-top:4px">
+                                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                                        <input type="radio" name="auth-mode" value="password" checked onchange="toggleAuthMode()">
+                                        <span data-i18n="auth_password">Mật khẩu</span>
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                                        <input type="radio" name="auth-mode" value="key" onchange="toggleAuthMode()">
+                                        <span data-i18n="auth_key">SSH Key (Preshared)</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div id="auth-key-fields" style="display:none">
+                                <div class="form-group">
+                                    <label data-i18n="config_ssh_key_path">Đường dẫn SSH Key (trên RX)</label>
+                                    <input type="text" id="cfg-ftp-ssh-key" class="form-control" placeholder="/home/bmc/.ssh/rx_to_server_key">
+                                </div>
+                            </div>
+                        </div>
+                        <!-- Password -->
+                        <div id="auth-password-fields">
+                            <div class="form-group">
+                                <label data-i18n="config_password">Password</label>
+                                <input type="password" id="cfg-ftp-password" class="form-control" placeholder="••••••">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="config_remote_dir">Remote Directory</label>
+                            <input type="text" id="cfg-remote-dir" class="form-control" placeholder="/data/">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: File Transfer — Logs
+                 ============================================================ -->
+            <div id="page-file-logs" class="page">
+                <h1 class="page-title" data-i18n="page_file_logs">Nhật ký Truyền File</h1>
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn btn-outline btn-sm" style="color:#ef4444;border-color:#ef4444" onclick="clearLogs('file_logs', loadLogs)" data-i18n="btn_clear_logs">🗑️ Làm sạch dữ liệu</button></div>
+
+                <div class="filter-bar">
+                    <input type="text" id="filter-filename" class="form-control" placeholder="🔍 Tìm tên file..." oninput="loadLogs(1)" style="max-width:220px">
+                    <select id="filter-filetype" class="form-control" onchange="loadLogs(1)">
+                        <option value="" data-i18n="filter_all_types">Tất cả loại file</option>
+                        <option value="pdf">PDF</option>
+                        <option value="docx">Word (docx)</option>
+                        <option value="xlsx">Excel (xlsx)</option>
+                        <option value="txt">Text (txt)</option>
+                        <option value="csv">CSV</option>
+                        <option value="zip">ZIP</option>
+                        <option value="rar">RAR</option>
+                        <option value="png">PNG</option>
+                        <option value="jpg">JPG</option>
+                        <option value="mp4">MP4</option>
+                    </select>
+                    <select id="filter-status" class="form-control" onchange="loadLogs(1)">
+                        <option value="" data-i18n="filter_all_status">Tất cả trạng thái</option>
+                        <option value="SUCCESS" data-i18n="filter_success">Thành công</option>
+                        <option value="FAILED_READ_ERROR" data-i18n="filter_read_error">Lỗi đọc</option>
+                        <option value="FAILED_DELETE_ERROR" data-i18n="filter_delete_error">Lỗi xóa</option>
+                    </select>
+                    <input type="date" id="filter-date" class="form-control" onchange="loadLogs(1)">
+                    <button class="btn btn-outline btn-sm" onclick="document.getElementById('filter-filename').value='';document.getElementById('filter-filetype').value='';document.getElementById('filter-date').value='';document.getElementById('filter-status').value='';loadLogs(1)" data-i18n="btn_clear_filter">Xóa bộ lọc</button>
+                </div>
+
+                <div class="card" style="padding:0;overflow:hidden">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th data-i18n="th_time">Thời gian</th>
+                                <th data-i18n="th_filename">Tên file</th>
+                                <th data-i18n="th_filesize">Kích thước</th>
+                                <th data-i18n="th_duration">Thời lượng</th>
+                                <th data-i18n="th_status">Trạng thái</th>
+                            </tr>
+                        </thead>
+                        <tbody id="logs-tbody">
+                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted)" data-i18n="loading">Đang tải...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div id="logs-pagination" class="pagination"></div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: TCP — Config
+                 ============================================================ -->
+            <div id="page-tcp-config" class="page">
+                <h1 class="page-title" data-i18n="page_tcp_config">Cấu hình TCP Forwarder</h1>
+                <form onsubmit="handleSaveTcpConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title" data-i18n="config_tcp_title">TCP Forwarder</div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_listen_port">Port lắng nghe</label>
+                                <input type="number" id="cfg-tcp-listen-port" class="form-control" placeholder="8888">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:2">
+                                <label data-i18n="config_target_ip">IP đích</label>
+                                <input type="text" id="cfg-tcp-target-ip" class="form-control" placeholder="192.168.x.x">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_target_port">Port đích</label>
+                                <input type="number" id="cfg-tcp-target-port" class="form-control" placeholder="8888">
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: TCP — Logs
+                 ============================================================ -->
+            <div id="page-tcp-logs" class="page">
+                <h1 class="page-title" data-i18n="page_tcp_logs">TCP Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadTcpLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="tcp-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface);padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: UDP — Config
+                 ============================================================ -->
+            <div id="page-udp-config" class="page">
+                <h1 class="page-title" data-i18n="page_udp_config">Cấu hình UDP Forwarder</h1>
+                <form onsubmit="handleSaveUdpConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title" data-i18n="config_udp_title">UDP Forwarder</div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_listen_port">Port lắng nghe</label>
+                                <input type="number" id="cfg-udp-listen-port" class="form-control" placeholder="1234">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:2">
+                                <label data-i18n="config_target_ip">IP đích</label>
+                                <input type="text" id="cfg-udp-target-ip" class="form-control" placeholder="192.168.x.x">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_target_port">Port đích</label>
+                                <input type="number" id="cfg-udp-target-port" class="form-control" placeholder="1234">
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: UDP — Logs
+                 ============================================================ -->
+            <div id="page-udp-logs" class="page">
+                <h1 class="page-title" data-i18n="page_udp_logs">UDP Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadUdpLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="udp-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface);padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: Video Streaming — Config
+                 ============================================================ -->
+            <div id="page-video-config" class="page">
+                <h1 class="page-title" data-i18n="page_video_config">Cấu hình Video Streaming</h1>
+
+                <!-- Service status + toggle -->
+                <div class="card" style="max-width:600px;margin-bottom:16px">
+                    <div class="card-title" data-i18n="services_title">Trạng thái dịch vụ</div>
+                    <div id="video-service-status">
+                        <!-- rendered by JS -->
+                    </div>
+                </div>
+
+                <!-- Editable config form -->
+                <form onsubmit="handleSaveVideoConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title" data-i18n="config_video_title">🎥 Video Streaming</div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_video_port1">Port lắng nghe luồng 1</label>
+                                <input type="number" id="cfg-video-port1" class="form-control" placeholder="46465">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_video_port2">Port lắng nghe luồng 2</label>
+                                <input type="number" id="cfg-video-port2" class="form-control" placeholder="46464">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:2">
+                                <label data-i18n="config_video_dest_ip">IP đích (Server nhận)</label>
+                                <input type="text" id="cfg-video-dest-ip" class="form-control" placeholder="192.168.x.x">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_video_dest_port1">Port đích luồng 1</label>
+                                <input type="number" id="cfg-video-dest-port1" class="form-control" placeholder="46464">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_video_dest_port2">Port đích luồng 2</label>
+                                <input type="number" id="cfg-video-dest-port2" class="form-control" placeholder="46465">
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: Video Streaming — Logs
+                 ============================================================ -->
+            <div id="page-video-logs" class="page">
+                <h1 class="page-title" data-i18n="page_video_logs">Video Streaming Logs</h1>
+
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadVideoLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="video-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface);padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: SysLog — Config
+                 ============================================================ -->
+            <div id="page-syslog-config" class="page">
+                <h1 class="page-title" data-i18n="page_syslog_config">Cấu hình SysLog Forwarder</h1>
+                <form onsubmit="handleSaveSyslogConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title">📊 SysLog Forwarder</div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_listen_port">Port lắng nghe</label>
+                                <input type="number" id="cfg-syslog-listen-port" class="form-control" placeholder="514">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:2">
+                                <label data-i18n="config_target_ip">IP đích</label>
+                                <input type="text" id="cfg-syslog-dest-ip" class="form-control" placeholder="192.168.x.x">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_target_port">Port đích</label>
+                                <input type="number" id="cfg-syslog-dest-port" class="form-control" placeholder="514">
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: SysLog — Logs
+                 ============================================================ -->
+            <div id="page-syslog-logs" class="page">
+                <h1 class="page-title" data-i18n="page_syslog_logs">SysLog Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadSyslogLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="syslog-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface);padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: SNMP Traps — Config
+                 ============================================================ -->
+            <div id="page-snmptrap-config" class="page">
+                <h1 class="page-title" data-i18n="page_snmptrap_config">Cấu hình SNMP Trap Forwarder</h1>
+                <form onsubmit="handleSaveSnmptrapConfig(event)">
+                    <div class="card" style="max-width:600px;margin-bottom:16px">
+                        <div class="card-title">🔔 SNMP Trap Forwarder</div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_listen_port">Port lắng nghe</label>
+                                <input type="number" id="cfg-snmptrap-listen-port" class="form-control" placeholder="162">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:12px">
+                            <div class="form-group" style="flex:2">
+                                <label data-i18n="config_target_ip">IP đích</label>
+                                <input type="text" id="cfg-snmptrap-dest-ip" class="form-control" placeholder="192.168.x.x">
+                            </div>
+                            <div class="form-group" style="flex:1">
+                                <label data-i18n="config_target_port">Port đích</label>
+                                <input type="number" id="cfg-snmptrap-dest-port" class="form-control" placeholder="162">
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="width:auto;margin-top:8px" data-i18n="btn_save_config">💾 Lưu cấu hình</button>
+                </form>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: SNMP Traps — Logs
+                 ============================================================ -->
+            <div id="page-snmptrap-logs" class="page">
+                <h1 class="page-title" data-i18n="page_snmptrap_logs">SNMP Trap Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadSnmptrapLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="snmptrap-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface);padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 PAGE: QoS Bandwidth Management
+                 ============================================================ -->
+            <div id="page-qos-config" class="page">
+                <h1 class="page-title" data-i18n="page_qos_config">QoS — Bandwidth Management</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px">
+                        <div class="card-title" style="margin:0" data-i18n="qos_bandwidth_allocation">Phân chia băng thông</div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="qos-enabled" onchange="handleQosToggle(this.checked)">
+                            <span class="toggle-slider"></span>
+                            <span class="toggle-label" data-i18n="qos_enable">Bật QoS</span>
+                        </label>
+                    </div>
+
+                    <div id="qos-sliders" class="qos-grid">
+                        <!-- Left: Sliders -->
+                        <div class="qos-sliders-col">
+                            <div class="qos-slider-row">
+                                <label>File Transfer</label>
+                                <input type="range" id="qos-file" min="1" max="80" value="30" oninput="syncQosSliders()">
+                                <span class="qos-pct" id="qos-file-pct">30%</span>
+                            </div>
+                            <div class="qos-slider-row">
+                                <label>TCP Forwarder</label>
+                                <input type="range" id="qos-tcp" min="1" max="80" value="40" oninput="syncQosSliders()">
+                                <span class="qos-pct" id="qos-tcp-pct">40%</span>
+                            </div>
+                            <div class="qos-slider-row">
+                                <label>Video Stream</label>
+                                <input type="range" id="qos-video" min="1" max="80" value="10" oninput="syncQosSliders()">
+                                <span class="qos-pct" id="qos-video-pct">10%</span>
+                            </div>
+                            <div class="qos-slider-row">
+                                <label>SysLog</label>
+                                <input type="range" id="qos-syslog" min="1" max="80" value="15" oninput="syncQosSliders()">
+                                <span class="qos-pct" id="qos-syslog-pct">15%</span>
+                            </div>
+                            <div class="qos-slider-row">
+                                <label>SNMP Traps</label>
+                                <input type="range" id="qos-snmp" min="1" max="80" value="5" oninput="syncQosSliders()">
+                                <span class="qos-pct" id="qos-snmp-pct">5%</span>
+                            </div>
+                            <div class="qos-total-row">
+                                <span data-i18n="qos_total">Tổng:</span>
+                                <span id="qos-total" class="qos-total-value">100%</span>
+                                <span id="qos-total-status" class="qos-total-ok">✓</span>
+                            </div>
+                            <button class="btn btn-primary" onclick="handleSaveQosConfig()" style="margin-top:16px" data-i18n="btn_save">💾 Lưu cấu hình</button>
+                        </div>
+
+                        <!-- Right: Pie Chart -->
+                        <div class="qos-chart-col">
+                            <svg id="qos-pie" width="220" height="220" viewBox="0 0 220 220"></svg>
+                            <div id="qos-legend" class="qos-legend"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<!-- ====================================================================
+     MODALS
+     ==================================================================== -->
+
+<!-- Change Password Modal -->
+<div id="change-pw-modal" class="modal-overlay">
+    <div class="modal">
+        <h2 class="modal-title" id="pw-modal-title" data-i18n="modal_change_pw">Đổi mật khẩu</h2>
+        <form onsubmit="handleChangePassword(event)">
+            <div class="form-group">
+                <label data-i18n="current_password">Mật khẩu hiện tại</label>
+                <input type="password" id="current-password" class="form-control" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="new_password">Mật khẩu mới</label>
+                <input type="password" id="new-password" class="form-control" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="confirm_password">Xác nhận mật khẩu mới</label>
+                <input type="password" id="confirm-password" class="form-control" required>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-outline" onclick="closeChangePasswordModal()" data-i18n="btn_cancel">Hủy</button>
+                <button type="submit" class="btn btn-primary" style="width:auto" data-i18n="btn_save">Lưu</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Add User Modal -->
+<div id="add-user-modal" class="modal-overlay">
+    <div class="modal">
+        <h2 class="modal-title" data-i18n="modal_add_user">Thêm Người dùng</h2>
+        <form onsubmit="handleAddUser(event)">
+            <div class="form-group">
+                <label data-i18n="label_username">Tên đăng nhập</label>
+                <input type="text" id="new-username" class="form-control" placeholder="user1" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="label_password">Mật khẩu</label>
+                <input type="password" id="new-user-password" class="form-control" placeholder="••••••" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="service_type_label">Loại dịch vụ</label>
+                <div class="service-type-selector">
+                    <label class="radio-card"><input type="radio" name="service_type" value="ftp" checked><span>FTP</span></label>
+                    <label class="radio-card"><input type="radio" name="service_type" value="sftp"><span>sFTP</span></label>
+                    <label class="radio-card"><input type="radio" name="service_type" value="samba"><span>Samba</span></label>
+                    <label class="radio-card"><input type="radio" name="service_type" value="nfs"><span>NFS</span></label>
+                </div>
+            </div>
+            <p style="font-size:12px;color:var(--text-muted);margin-top:8px" data-i18n="data_dir_hint">
+                Thư mục dữ liệu: <code>/home/bmc/data/&lt;service&gt;/&lt;username&gt;</code>
+            </p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-outline" onclick="closeAddUserModal()" data-i18n="btn_cancel">Hủy</button>
+                <button type="submit" class="btn btn-success" style="width:auto" data-i18n="btn_create_user">Tạo User</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
+
+<!-- Delete User Confirmation Modal -->
+<div id="delete-user-modal" class="modal-overlay">
+    <div class="modal">
+        <h2 class="modal-title" data-i18n="modal_delete_title">⚠️ Xác nhận Xóa</h2>
+        <p style="color:var(--text-secondary);margin-bottom:16px">
+            <span data-i18n="delete_confirm_text">Bạn đang xóa user</span> <strong id="delete-user-name" style="color:var(--accent-red)"></strong>.
+            <span data-i18n="delete_irreversible">Thao tác này không thể hoàn tác.</span>
+        </p>
+        <form onsubmit="handleConfirmDelete(event)">
+            <div class="form-group">
+                <label data-i18n="delete_admin_pw">Nhập mật khẩu Admin để xác nhận</label>
+                <input type="password" id="delete-admin-password" class="form-control" data-i18n="delete_admin_placeholder" placeholder="Mật khẩu admin" required>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-outline" onclick="closeDeleteUserModal()" data-i18n="btn_cancel">Hủy</button>
+                <button type="submit" class="btn btn-danger" style="width:auto" data-i18n="btn_delete_user">🗑️ Xóa User</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+    <!-- Clear Logs Password Modal -->
+    <div id="clear-logs-modal" style="display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.5);z-index:9999;align-items:center;justify-content:center">
+        <div style="background:var(--card-bg,#1e293b);padding:24px;border-radius:12px;min-width:360px;box-shadow:0 8px 32px rgba(0,0,0,0.4)">
+            <h3 style="margin-top:0;color:var(--text-primary,#f1f5f9)" data-i18n="btn_clear_logs">🗑️ Làm sạch dữ liệu</h3>
+            <p style="color:var(--text-secondary,#94a3b8)" data-i18n="clear_logs_prompt">Nhập mật khẩu admin để xác nhận xóa dữ liệu:</p>
+            <input type="password" id="clear-logs-password" style="width:100%;padding:8px 12px;border-radius:6px;border:1px solid var(--border,#334155);background:var(--input-bg,#0f172a);color:var(--text-primary,#f1f5f9);margin-bottom:16px;box-sizing:border-box" />
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+                <button class="btn btn-outline btn-sm" onclick="closeClearModal()" data-i18n="btn_cancel">Hủy</button>
+                <button class="btn btn-outline btn-sm" style="color:#ef4444;border-color:#ef4444" onclick="confirmClearLogs()" data-i18n="btn_confirm_delete">Xác nhận xóa</button>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

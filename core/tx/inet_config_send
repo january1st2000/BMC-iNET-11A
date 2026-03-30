@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""
+BMC iNET-11A — Dedicated Config Sender (TX Side)
+Watches for config changes and sends them through the data diode as a single UDP packet.
+Independent from inet_send — always running regardless of File Transfer state.
+"""
+import json
+import logging
+import os
+import socket
+import sys
+import time
+
+# ==============================================================================
+# Configuration
+# ==============================================================================
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(name)s - %(levelname)s: %(message)s',
+                    stream=sys.stderr)
+logger = logging.getLogger('CONFIG_SEND')
+
+CONFIG_FILE = '/home/bmc/core/data-diode/etc/diode_config.json'
+DIODE_TARGET_IP = '10.10.2.3'
+DIODE_TARGET_PORT = 9010       # Dedicated port for config
+RESEND_COUNT = 5               # Send multiple times for reliability (small packet)
+POLL_INTERVAL = 2              # Check for changes every 2 seconds
+
+# ==============================================================================
+# Main
+# ==============================================================================
+def send_config(sock, config_data: bytes):
+    """Send config payload as a single UDP packet, repeated for reliability."""
+    for i in range(RESEND_COUNT):
+        sock.sendto(config_data, (DIODE_TARGET_IP, DIODE_TARGET_PORT))
+        time.sleep(0.05)
+    logger.info(f"Config sent ({len(config_data)} bytes, {RESEND_COUNT}x)")
+
+
+def main():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    last_mtime = 0
+    last_content = b''
+
+    logger.info(f"Watching config file: {CONFIG_FILE}")
+    logger.info(f"Sending to {DIODE_TARGET_IP}:{DIODE_TARGET_PORT}")
+
+    while True:
+        try:
+            if os.path.exists(CONFIG_FILE):
+                mtime = os.path.getmtime(CONFIG_FILE)
+                if mtime != last_mtime:
+                    with open(CONFIG_FILE, 'rb') as f:
+                        content = f.read()
+                    if content != last_content:
+                        # Validate JSON
+                        json.loads(content)
+                        send_config(sock, content)
+                        last_content = content
+                    last_mtime = mtime
+        except json.JSONDecodeError:
+            logger.warning("Config file is not valid JSON, skipping")
+        except Exception as e:
+            logger.error(f"Error: {e}")
+
+        time.sleep(POLL_INTERVAL)
+
+
+if __name__ == '__main__':
+    main()

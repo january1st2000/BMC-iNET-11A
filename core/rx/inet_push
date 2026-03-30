@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""
+BMC iNET-11A — Đẩy dữ liệu đã hoàn thành sang Server cuối cùng.
+Hỗ trợ FTP (lftp) và SFTP (scp).
+
+Thiết kế đơn giản & ổn định:
+  - Polling định kỳ (mỗi 15s) — không dùng inotify
+  - Chỉ theo dõi FILE, không quan tâm thư mục
+  - File ổn định (mtime >= 10s) → truyền → xóa file (không xóa folder)
+  - File lỗi → quarantine, không retry vô hạn
+  - Push log → DB cho dashboard
+"""
+import configparser
+import logging
+import os
+import subprocess
+import shutil
+import sqlite3
+import time
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+# ==============================================================================
+# Cấu hình
+# ==============================================================================
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(levelname)s - %(message)s',
+                    stream=sys.stdout)
+
+CONFIG_FILE  = '/home/bmc/core/data-diode/etc/config/uploader.conf'
+DB_PATH      = '/var/log/inet_receive_logs.db'
+QUARANTINE   = '/home/bmc/quarantine/'
+MIN_FILE_AGE = 10       # giây — file phải "yên" ít nhất 10s
+POLL_INTERVAL = 5       # giây — quét file mỗi 5s
+POLL_IDLE    = 30       # giây — quét khi không có file
+RETRY_INTERVAL = 30     # giây — chờ trước khi retry nếu lỗi
+PARALLEL_WORKERS = 4    # số file truyền song song
+
+
+# ==============================================================================
+# Database — Push Logs
+# ==============================================================================
+
+def init_push_db():
+    """Tạo bảng push_logs nếu chưa tồn tại."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS push_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            filename TEXT NOT NULL,
+            filesize INTEGER DEFAULT 0,
+            remote_path TEXT,
+            status TEXT NOT NULL,
+            error_msg TEXT,
+            protocol TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+    logging.info("Push logs DB initialized.")
+
+
+def log_push(filename, filesize, remote_path, status, error_msg=None, protocol='ftp'):
+    """Ghi log push vào DB."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            "INSERT INTO push_logs (filename, filesize, remote_path, status, error_msg, protocol) VALUES (?,?,?,?,?,?)",
+            (filename, filesize, remote_path, status, error_msg, protocol)
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        logging.error(f"Lỗi ghi push log: {e}")
+
+
+# ==============================================================================
+# Config
+# ==============================================================================
+
+def load_config():
+    """Đọc file cấu hình."""
+    if not os.path.exists(CONFIG_FILE):
+        logging.error(f"File cấu hình không tồn tại: {CONFIG_FILE}")
+        return None
+    config = configparser.ConfigParser()
+    config.read(CONFIG_FILE)
+    return config
+
+
+def get_config_mtime():
+    try:
+        return os.path.getmtime(CONFIG_FILE)
+    except OSError:
+        return 0
+
+
+# ==============================================================================
+# File Collection — chỉ file ổn định
+# ==============================================================================
+
+def collect_stable_files(directory, min_age=MIN_FILE_AGE):
+    """Thu thập CHỈ các file đã ổn định (mtime >= min_age giây).
+    File đang ghi sẽ bị bỏ qua cho lần poll sau."""
+    stable = []
+    skipped = 0
+    now = time.time()
+    for root, dirs, files in os.walk(directory):
+        for fname in files:
+            fpath = os.path.join(root, fname)
+            try:
+                age = now - os.path.getmtime(fpath)
+                if age >= min_age:
+                    stable.append(fpath)
+                else:
+                    skipped += 1
+            except OSError:
+                continue
+    return stable, skipped
+
+
+def quarantine_file(filepath, local_dir):
+    """Di chuyển file lỗi sang quarantine, giữ cấu trúc thư mục."""
+    rel = os.path.relpath(filepath, local_dir)
+    dest = os.path.join(QUARANTINE, rel)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    try:
+        shutil.move(filepath, dest)
+        logging.info(f"  ⚠ Quarantine: {rel}")
+    except OSError as e:
+        logging.error(f"  ⚠ Quarantine thất bại {rel}: {e}")
+
+
+# ==============================================================================
+# Per-File Transfer
+# ==============================================================================
+
+def push_file_ftp(local_path, remote_path, host, user, password, port='21'):
+    """Truyền 1 file qua FTP bằng lftp put. Trả về (success, error_msg)."""
+    remote_dir = os.path.dirname(remote_path)
+    # Dynamic timeout: base 300s + 1s per MB (min 300s)
+    try:
+        file_mb = os.path.getsize(local_path) / (1024 * 1024)
+    except OSError:
+        file_mb = 0
+    timeout_sec = max(300, int(300 + file_mb))
+
+    lftp_script = (
+        f"set net:timeout 10; "
+        f"set net:max-retries 2; "
+        f"set ftp:ssl-allow no; "
+        f"set ftp:charset utf-8; "
+        f"set file:charset utf-8; "
+        f"open -u {user},{password} -p {port} {host}; "
+        f"mkdir -p -f \"{remote_dir}\"; "
+        f"put '{local_path}' -o '{remote_path}'; "
+        f"bye"
+    )
+    try:
+        result = subprocess.run(
+            ['lftp', '-c', lftp_script],
+            capture_output=True, text=True, timeout=timeout_sec
+        )
+        if result.returncode == 0:
+            return True, None
+        err = result.stderr.strip() or f"exit code {result.returncode}"
+        return False, err
+    except subprocess.TimeoutExpired:
+        return False, f"Timeout ({timeout_sec}s)"
+    except Exception as e:
+        return False, str(e)
+
+
+def push_file_sftp(local_path, remote_path, host, user, ssh_key=None, password=None):
+    """Truyền 1 file qua SCP. Trả về (success, error_msg)."""
+    remote_dir = os.path.dirname(remote_path)
+    # Dynamic timeout: base 300s + 1s per MB (min 300s)
+    try:
+        file_mb = os.path.getsize(local_path) / (1024 * 1024)
+    except OSError:
+        file_mb = 0
+    timeout_sec = max(300, int(300 + file_mb))
+
+    if ssh_key and os.path.exists(ssh_key):
+        mkdir_cmd = ['ssh', '-o', 'StrictHostKeyChecking=no', '-i', ssh_key,
+                     f'{user}@{host}', f'mkdir -p {remote_dir}']
+        scp_cmd = ['scp', '-o', 'StrictHostKeyChecking=no', '-i', ssh_key,
+                   local_path, f'{user}@{host}:{remote_path}']
+    elif password:
+        mkdir_cmd = ['sshpass', '-p', password, 'ssh', '-o', 'StrictHostKeyChecking=no',
+                     f'{user}@{host}', f'mkdir -p {remote_dir}']
+        scp_cmd = ['sshpass', '-p', password, 'scp', '-o', 'StrictHostKeyChecking=no',
+                   local_path, f'{user}@{host}:{remote_path}']
+    else:
+        return False, "No SSH key or password"
+
+    try:
+        subprocess.run(mkdir_cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(scp_cmd, capture_output=True, text=True, timeout=timeout_sec)
+        if result.returncode == 0:
+            return True, None
+        err = result.stderr.strip() or f"exit code {result.returncode}"
+        return False, err
+    except subprocess.TimeoutExpired:
+        return False, f"Timeout ({timeout_sec}s)"
+    except Exception as e:
+        return False, str(e)
+
+
+# ==============================================================================
+# Sync Cycle — truyền từng file, xóa file, KHÔNG xóa folder
+# ==============================================================================
+
+def run_sync(config):
+    """Quét file ổn định → truyền từng file → xóa file. Không xóa folder."""
+    if not config or 'SFTP' not in config:
+        logging.error("Cấu hình không hợp lệ.")
+        return 0
+
+    sftp_cfg = config['SFTP']
+    paths_cfg = config['Paths'] if 'Paths' in config else {}
+
+    host = sftp_cfg.get('Host', '')
+    user = sftp_cfg.get('User', '')
+    if not host or not user:
+        logging.error("Thiếu Host hoặc User trong cấu hình.")
+        return 0
+
+    protocol = sftp_cfg.get('Protocol', 'ftp').lower()
+    password = sftp_cfg.get('Password', '').strip()
+    ssh_key = sftp_cfg.get('Ssh_Key_Path', '').strip()
+    port = sftp_cfg.get('Port', '21')
+    local_dir = paths_cfg.get('Local_Dir', '/home/bmc/done/')
+    remote_dir = paths_cfg.get('Remote_Dir', '/data/')
+
+    if not local_dir.endswith('/'):
+        local_dir += '/'
+
+    # Thu thập CHỈ file ổn định
+    files, skipped = collect_stable_files(local_dir)
+    if not files:
+        if skipped:
+            logging.info(f"[SYNC] Không có file ổn định ({skipped} file đang ghi)")
+        return 0
+
+    logging.info(f"[{protocol.upper()}] Truyền {len(files)} file (x{PARALLEL_WORKERS} parallel) → {user}@{host}:{remote_dir}"
+                 f"{f' ({skipped} đang ghi → bỏ qua)' if skipped else ''}")
+
+    success_count = 0
+    fail_count = 0
+
+    def _transfer_one(fpath):
+        """Truyền 1 file. Trả về (fpath, ok, err, filesize)."""
+        rel = os.path.relpath(fpath, local_dir)
+        rpath = os.path.join(remote_dir, rel).replace('\\', '/')
+        try:
+            fsize = os.path.getsize(fpath)
+        except OSError:
+            return fpath, False, "File not found", 0
+
+        if protocol == 'sftp':
+            ok, err = push_file_sftp(fpath, rpath, host, user, ssh_key, password)
+        else:
+            ok, err = push_file_ftp(fpath, rpath, host, user, password, port)
+        return fpath, ok, err, fsize
+
+    with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+        futures = {pool.submit(_transfer_one, f): f for f in files}
+        for future in as_completed(futures):
+            fpath, ok, err, filesize = future.result()
+            rel_path = os.path.relpath(fpath, local_dir)
+            remote_path = os.path.join(remote_dir, rel_path).replace('\\', '/')
+
+            if ok:
+                try:
+                    os.remove(fpath)
+                except OSError:
+                    pass
+                log_push(rel_path, filesize, remote_path, 'SUCCESS', protocol=protocol)
+                success_count += 1
+                logging.info(f"  ✓ {rel_path} ({filesize} bytes)")
+            else:
+                log_push(rel_path, filesize, remote_path, 'FAILED', err, protocol)
+                quarantine_file(fpath, local_dir)
+                fail_count += 1
+                logging.error(f"  ✗ {rel_path}: {err}")
+
+    logging.info(f"[{protocol.upper()}] Xong: {success_count} OK, {fail_count} lỗi"
+                 f"{f', {skipped} đang ghi' if skipped else ''}")
+    return success_count
+
+
+# ==============================================================================
+# Main Loop — Polling đơn giản, ổn định
+# ==============================================================================
+
+def main():
+    """Vòng lặp chính: poll mỗi 15s, thu thập file ổn định, truyền từng file."""
+    init_push_db()
+
+    config = load_config()
+    if not config:
+        logging.error("Không thể khởi động — Config không hợp lệ.")
+        sys.exit(1)
+
+    watch_dir = config['Paths'].get('Local_Dir', '/home/bmc/done/')
+    os.makedirs(watch_dir, exist_ok=True)
+    os.makedirs(QUARANTINE, exist_ok=True)
+
+    config_mtime = get_config_mtime()
+
+    protocol = config['SFTP'].get('Protocol', 'ftp').upper()
+    logging.info(f"=== BMC iNET-11A Push Service ===")
+    logging.info(f"Giao thức: {protocol}")
+    logging.info(f"Thư mục nguồn: {watch_dir}")
+    logging.info(f"Quarantine: {QUARANTINE}")
+    logging.info(f"Poll: {POLL_INTERVAL}s | File age: {MIN_FILE_AGE}s")
+
+    retry_after = 0
+
+    while True:
+        now = time.time()
+
+        # Hot-reload config
+        new_mtime = get_config_mtime()
+        if new_mtime != config_mtime:
+            logging.info("Config thay đổi — reload...")
+            new_config = load_config()
+            if new_config:
+                config = new_config
+                config_mtime = new_mtime
+                retry_after = 0
+
+        # Sync nếu không đang trong retry cooldown
+        if now > retry_after:
+            transferred = run_sync(config)
+            if transferred > 0:
+                # Có file đã truyền → poll lại nhanh (còn file mới stable)
+                time.sleep(POLL_INTERVAL)
+                continue
+
+        # Không có file / đang cooldown → chờ lâu hơn
+        time.sleep(POLL_IDLE)
+
+
+if __name__ == '__main__':
+    main()

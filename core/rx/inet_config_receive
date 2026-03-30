@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""
+BMC iNET-11A — Dedicated Config Receiver (RX Side)
+Listens for config packets from the data diode and applies them:
+- Updates uploader.conf for inet_push (sFTP target)
+- Restarts relevant services when config changes
+"""
+import configparser
+import json
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+
+# ==============================================================================
+# Configuration
+# ==============================================================================
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(name)s - %(levelname)s: %(message)s',
+                    stream=sys.stderr)
+logger = logging.getLogger('CONFIG_RECV')
+
+BIND_IP = '0.0.0.0'
+BIND_PORT = 9010
+UPLOADER_CONF = '/home/bmc/core/data-diode/etc/config/uploader.conf'
+CONFIG_CACHE = '/home/bmc/core/data-diode/etc/diode_config.json'
+
+# ==============================================================================
+# Config Application
+# ==============================================================================
+def _update_rx_socat_unit(unit_name, listen_port, dest_ip, dest_port, description, changed_services):
+    """Create or update a socat RX systemd unit if ExecStart changed."""
+    svc_path = f'/etc/systemd/system/{unit_name}'
+    new_exec = f'/usr/bin/socat -d -d UDP4-LISTEN:{listen_port},fork UDP4-DATAGRAM:{dest_ip}:{dest_port}'
+
+    current_exec = ''
+    try:
+        if os.path.exists(svc_path):
+            with open(svc_path, 'r') as f:
+                for line in f:
+                    if line.strip().startswith('ExecStart='):
+                        current_exec = line.strip().split('=', 1)[1]
+    except Exception:
+        pass
+
+    if current_exec != new_exec:
+        svc_content = f"""[Unit]
+Description={description} (from {listen_port} to {dest_ip}:{dest_port})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart={new_exec}
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+"""
+        try:
+            with open(svc_path, 'w') as f:
+                f.write(svc_content)
+            subprocess.run(['sudo', 'systemctl', 'daemon-reload'],
+                         capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'enable', unit_name],
+                         capture_output=True, timeout=10)
+            changed_services.append(unit_name)
+            logger.info(f"Updated {unit_name}: target={dest_ip}:{dest_port}")
+        except Exception as e:
+            logger.error(f"Failed to update {unit_name}: {e}")
+    else:
+        # Unit unchanged — but ensure it's running (may be stopped/failed)
+        result = subprocess.run(['systemctl', 'is-active', unit_name],
+                               capture_output=True, text=True, timeout=5)
+        if result.stdout.strip() != 'active':
+            subprocess.run(['sudo', 'systemctl', 'start', unit_name],
+                          capture_output=True, timeout=10)
+            logger.info(f"Started {unit_name} (was not active)")
+
+
+def apply_config(config: dict):
+    """Apply received config to local services."""
+    changed_services = []
+
+    # 1. Update uploader.conf for inet_push (sFTP target)
+    sftp_host = config.get('ftp_host', '')
+    if sftp_host:
+        try:
+            ini = configparser.ConfigParser()
+            ini.read(UPLOADER_CONF)
+            if 'SFTP' not in ini:
+                ini['SFTP'] = {}
+            if 'Paths' not in ini:
+                ini['Paths'] = {}
+
+            # Detect changes
+            old_host = ini.get('SFTP', 'Host', fallback='')
+            old_user = ini.get('SFTP', 'User', fallback='')
+
+            ini['SFTP']['Host'] = sftp_host
+            ini['SFTP']['User'] = config.get('ftp_user', '')
+            ini['SFTP']['Protocol'] = config.get('ftp_protocol', 'ftp')
+            ini['SFTP']['Port'] = config.get('ftp_port', '22')
+
+            # Auth mode: 'key' or 'password'
+            auth_mode = config.get('ftp_auth_mode', 'password')
+            if auth_mode == 'key':
+                ini['SFTP']['Ssh_Key_Path'] = config.get('ftp_ssh_key_path', '')
+                ini['SFTP']['Password'] = ''
+            else:
+                ini['SFTP']['Password'] = config.get('ftp_password', '')
+                ini['SFTP']['Ssh_Key_Path'] = ''
+
+            ini['Paths']['Remote_Dir'] = config.get('remote_dir', '/data/')
+
+            os.makedirs(os.path.dirname(UPLOADER_CONF), exist_ok=True)
+            with open(UPLOADER_CONF, 'w') as f:
+                ini.write(f)
+
+            # Restart push service if any SFTP config changed
+            if old_host != sftp_host or old_user != config.get('ftp_user', ''):
+                changed_services.append('diode-push.service')
+            logger.info(f"Updated uploader.conf: host={sftp_host}, auth={auth_mode}")
+        except Exception as e:
+            logger.error(f"Failed to update uploader.conf: {e}")
+
+    # 2. TCP forwarder — no RX config needed
+    # inet_tcp_rx reads target dynamically from START packet's 'stream_target' field
+
+    # 3. UDP forwarder — rewrite socat service if target changed
+    udp_ip = config.get('udp_target_ip', '')
+    udp_port = config.get('udp_target_port', '')
+    if udp_ip and udp_port:
+        try:
+            new_exec = f'/usr/bin/socat UDP4-LISTEN:1001,fork UDP4-DATAGRAM:{udp_ip}:{udp_port}'
+            svc_path = '/etc/systemd/system/diode-udp-rx.service'
+
+            # Read current service to check if target changed
+            current_exec = ''
+            if os.path.exists(svc_path):
+                with open(svc_path, 'r') as f:
+                    for line in f:
+                        if line.strip().startswith('ExecStart='):
+                            current_exec = line.strip().split('=', 1)[1]
+
+            if current_exec != new_exec:
+                svc_content = f"""[Unit]
+Description=Diode UDP RX Forwarder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart={new_exec}
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+"""
+                with open(svc_path, 'w') as f:
+                    f.write(svc_content)
+                changed_services.append('diode-udp-rx.service')
+                # Need daemon-reload since we changed the unit file
+                subprocess.run(['sudo', 'systemctl', 'daemon-reload'],
+                             capture_output=True, timeout=10)
+                logger.info(f"Updated diode-udp-rx.service: target={udp_ip}:{udp_port}")
+            else:
+                logger.info(f"UDP target unchanged: {udp_ip}:{udp_port}")
+        except Exception as e:
+            logger.error(f"Failed to update UDP service: {e}")
+
+    # 4. Bodycam/Video Streaming — rewrite RX socat services if target changed
+    video_dest_ip = config.get('video_dest_ip', '')
+    video_dest_port1 = config.get('video_dest_port1', '')
+    video_dest_port2 = config.get('video_dest_port2', '')
+    if video_dest_ip and video_dest_port1 and video_dest_port2:
+        bodycam_units = [
+            ('diode-bodycam-udp-rx1.service', '1011', video_dest_ip, video_dest_port1,
+             f'Diode Bodycam UDP RX 1 Forwarder (from 1011 to {video_dest_ip}:{video_dest_port1})'),
+            ('diode-bodycam-udp-rx2.service', '1012', video_dest_ip, video_dest_port2,
+             f'Diode Bodycam UDP RX 2 Forwarder (from 1012 to {video_dest_ip}:{video_dest_port2})'),
+        ]
+        bodycam_changed = False
+        for unit_name, listen_port, dest_ip, dest_port, description in bodycam_units:
+            svc_path = f'/etc/systemd/system/{unit_name}'
+            new_exec = f'/usr/bin/socat -d -d UDP4-LISTEN:{listen_port},fork UDP4-DATAGRAM:{dest_ip}:{dest_port}'
+
+            current_exec = ''
+            try:
+                if os.path.exists(svc_path):
+                    with open(svc_path, 'r') as f:
+                        for line in f:
+                            if line.strip().startswith('ExecStart='):
+                                current_exec = line.strip().split('=', 1)[1]
+            except Exception:
+                pass
+
+            if current_exec != new_exec:
+                svc_content = f"""[Unit]
+Description={description}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart={new_exec}
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+"""
+                try:
+                    with open(svc_path, 'w') as f:
+                        f.write(svc_content)
+                    bodycam_changed = True
+                    logger.info(f"Updated {unit_name}: target={dest_ip}:{dest_port}")
+                except Exception as e:
+                    logger.error(f"Failed to update {unit_name}: {e}")
+
+        if bodycam_changed:
+            subprocess.run(['sudo', 'systemctl', 'daemon-reload'],
+                         capture_output=True, timeout=10)
+            for unit_name, _, _, _, _ in bodycam_units:
+                changed_services.append(unit_name)
+
+    # ---------- File Transfer RX ----------
+    file_transfer_enabled = config.get('file_transfer_enabled', '1')
+    if file_transfer_enabled == '0':
+        for fu in ['diode-receive.service', 'diode-push.service']:
+            subprocess.run(['sudo', 'systemctl', 'stop', fu],
+                          capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'disable', fu],
+                          capture_output=True, timeout=10)
+        logger.info("File transfer RX disabled by TX config")
+    elif file_transfer_enabled == '1':
+        for fu in ['diode-receive.service', 'diode-push.service']:
+            result = subprocess.run(['systemctl', 'is-active', fu],
+                                   capture_output=True, text=True, timeout=5)
+            if result.stdout.strip() != 'active':
+                subprocess.run(['sudo', 'systemctl', 'enable', fu],
+                              capture_output=True, timeout=10)
+                subprocess.run(['sudo', 'systemctl', 'start', fu],
+                              capture_output=True, timeout=10)
+                logger.info(f"Started {fu} (was not active)")
+
+    # ---------- TCP Forwarder RX ----------
+    tcp_enabled = config.get('tcp_enabled', '1')
+    if tcp_enabled == '0':
+        subprocess.run(['sudo', 'systemctl', 'stop', 'diode-tcp-rx.service'],
+                      capture_output=True, timeout=10)
+        subprocess.run(['sudo', 'systemctl', 'disable', 'diode-tcp-rx.service'],
+                      capture_output=True, timeout=10)
+        logger.info("TCP forwarder RX disabled by TX config")
+    elif tcp_enabled == '1':
+        result = subprocess.run(['systemctl', 'is-active', 'diode-tcp-rx.service'],
+                               capture_output=True, text=True, timeout=5)
+        if result.stdout.strip() != 'active':
+            subprocess.run(['sudo', 'systemctl', 'enable', 'diode-tcp-rx.service'],
+                          capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'start', 'diode-tcp-rx.service'],
+                          capture_output=True, timeout=10)
+            logger.info("Started diode-tcp-rx.service (was not active)")
+
+    # ---------- UDP Forwarder RX ----------
+    udp_enabled = config.get('udp_enabled', '1')
+    if udp_enabled == '0':
+        subprocess.run(['sudo', 'systemctl', 'stop', 'diode-udp-rx.service'],
+                      capture_output=True, timeout=10)
+        subprocess.run(['sudo', 'systemctl', 'disable', 'diode-udp-rx.service'],
+                      capture_output=True, timeout=10)
+        logger.info("UDP forwarder RX disabled by TX config")
+    elif udp_enabled == '1':
+        result = subprocess.run(['systemctl', 'is-active', 'diode-udp-rx.service'],
+                               capture_output=True, text=True, timeout=5)
+        if result.stdout.strip() != 'active':
+            subprocess.run(['sudo', 'systemctl', 'enable', 'diode-udp-rx.service'],
+                          capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'start', 'diode-udp-rx.service'],
+                          capture_output=True, timeout=10)
+            logger.info("Started diode-udp-rx.service (was not active)")
+
+    # ---------- Video Streaming RX ----------
+    video_enabled = config.get('video_enabled', '1')
+    if video_enabled == '0':
+        for vu in ['diode-bodycam-udp-rx1.service', 'diode-bodycam-udp-rx2.service']:
+            subprocess.run(['sudo', 'systemctl', 'stop', vu],
+                          capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'disable', vu],
+                          capture_output=True, timeout=10)
+        logger.info("Video streaming RX disabled by TX config")
+    elif video_enabled == '1':
+        for vu in ['diode-bodycam-udp-rx1.service', 'diode-bodycam-udp-rx2.service']:
+            subprocess.run(['sudo', 'systemctl', 'enable', vu],
+                          capture_output=True, timeout=10)
+            subprocess.run(['sudo', 'systemctl', 'start', vu],
+                          capture_output=True, timeout=10)
+        logger.info("Video streaming RX enabled by TX config")
+
+    # ---------- SysLog RX ----------
+    syslog_enabled = config.get('syslog_enabled', '0')
+    syslog_dest_ip = config.get('syslog_dest_ip', '')
+    syslog_dest_port = config.get('syslog_dest_port', '514')
+    if syslog_enabled == '1' and syslog_dest_ip and syslog_dest_port:
+        _update_rx_socat_unit('diode-syslog-rx.service', '1021',
+                              syslog_dest_ip, syslog_dest_port,
+                              'Diode SysLog RX Forwarder', changed_services)
+    elif syslog_enabled == '0':
+        subprocess.run(['sudo', 'systemctl', 'stop', 'diode-syslog-rx.service'],
+                      capture_output=True, timeout=10)
+        subprocess.run(['sudo', 'systemctl', 'disable', 'diode-syslog-rx.service'],
+                      capture_output=True, timeout=10)
+        logger.info("SysLog RX disabled by TX config")
+
+    # ---------- SNMP Trap RX ----------
+    snmptrap_enabled = config.get('snmptrap_enabled', '0')
+    snmptrap_dest_ip = config.get('snmptrap_dest_ip', '')
+    snmptrap_dest_port = config.get('snmptrap_dest_port', '162')
+    if snmptrap_enabled == '1' and snmptrap_dest_ip and snmptrap_dest_port:
+        _update_rx_socat_unit('diode-snmptrap-rx.service', '1022',
+                              snmptrap_dest_ip, snmptrap_dest_port,
+                              'Diode SNMP Trap RX Forwarder', changed_services)
+    elif snmptrap_enabled == '0':
+        subprocess.run(['sudo', 'systemctl', 'stop', 'diode-snmptrap-rx.service'],
+                      capture_output=True, timeout=10)
+        subprocess.run(['sudo', 'systemctl', 'disable', 'diode-snmptrap-rx.service'],
+                      capture_output=True, timeout=10)
+        logger.info("SNMP Trap RX disabled by TX config")
+
+    # Restart changed services
+    for svc in changed_services:
+        try:
+            subprocess.run(['sudo', 'systemctl', 'restart', svc],
+                         capture_output=True, timeout=10)
+            logger.info(f"Restarted {svc}")
+        except Exception as e:
+            logger.error(f"Failed to restart {svc}: {e}")
+
+
+def main():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((BIND_IP, BIND_PORT))
+    sock.settimeout(5.0)
+
+    last_config_hash = ''
+
+    logger.info(f"Listening for config on {BIND_IP}:{BIND_PORT}")
+
+    while True:
+        try:
+            data, addr = sock.recvfrom(4096)
+            if not data:
+                continue
+
+            # Validate JSON
+            config = json.loads(data.decode())
+            config_hash = hash(frozenset(config.items()))
+
+            # Only apply if config actually changed
+            if str(config_hash) != last_config_hash:
+                logger.info(f"Received new config from {addr} ({len(data)} bytes)")
+                apply_config(config)
+                last_config_hash = str(config_hash)
+
+                # Cache the config locally
+                os.makedirs(os.path.dirname(CONFIG_CACHE), exist_ok=True)
+                with open(CONFIG_CACHE, 'w') as f:
+                    json.dump(config, f, indent=2)
+
+        except socket.timeout:
+            continue
+        except json.JSONDecodeError:
+            logger.warning("Received invalid JSON, ignoring")
+        except Exception as e:
+            logger.error(f"Error: {e}")
+            time.sleep(1)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,14 @@
+[Unit]
+Description=Data transmitting daemon for data diode
+After=multi-user.target
+
+[Service]
+Type=idle
+ExecStart=/home/bmc/core/data-diode/bin/inet_receive --directory /home/bmc/data --server-directory /home/bmc/done
+User=root
+Restart=on-failure
+SuccessExitStatus=143
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

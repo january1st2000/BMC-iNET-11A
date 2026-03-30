@@ -1,0 +1,15 @@
+[Unit]
+Description=BMC iNET-11A RX Web Monitor Interface
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/bmc/core/data-diode/web-rx
+ExecStart=/usr/bin/python3 /home/bmc/core/data-diode/web-rx/app.py
+Restart=always
+RestartSec=3
+Environment=FLASK_SECRET_KEY=bmc-diode-rx-production-key
+
+[Install]
+WantedBy=multi-user.target

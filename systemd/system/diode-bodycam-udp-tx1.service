@@ -1,0 +1,11 @@
+[Unit]
+Description=Diode BodyCAM UDP TX 1 Forwarder (UDP Port 46465 to 1011)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat -d -d UDP4-LISTEN:46465,fork UDP4-DATAGRAM:10.10.2.3:1011
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

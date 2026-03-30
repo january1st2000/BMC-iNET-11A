@@ -1,0 +1,12 @@
+[Unit]
+Description=Diode Bodycam UDP RX 1 Forwarder (from 1011 to 192.168.2.55:46464)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat -d -d UDP4-LISTEN:1011,fork UDP4-DATAGRAM:192.168.2.55:46464
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target

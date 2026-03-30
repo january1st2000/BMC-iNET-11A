@@ -1,0 +1,11 @@
+[Unit]
+Description=Diode SNMP Trap TX Forwarder (UDP Port 162 to 1022)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat -d -d UDP4-LISTEN:162,fork UDP4-DATAGRAM:10.10.2.3:1022
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

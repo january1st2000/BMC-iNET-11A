@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BMC iNET-11A – RX Monitor</title>
+    <meta name="description" content="BMC Data Diode iNET-11A Receiver Monitoring Dashboard">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- Toast Container -->
+<div id="toast-container" class="toast-container"></div>
+
+<!-- ====================================================================
+     LOGIN PAGE (matches TX layout)
+     ==================================================================== -->
+<div id="login-page" class="login-container">
+    <div class="login-card">
+        <img src="/static/logo.png" alt="BMC" class="login-logo">
+        <div class="logo" data-i18n="login_title">BMC iNET-11A</div>
+        <div class="subtitle" data-i18n="login_subtitle">Giám sát thiết bị nhận dữ liệu</div>
+        <div id="login-error" class="login-error"></div>
+        <form onsubmit="handleLogin(event)">
+            <div class="form-group">
+                <label data-i18n="login_username">Tên đăng nhập</label>
+                <input type="text" id="login-username" class="form-control" placeholder="admin" required>
+            </div>
+            <div class="form-group">
+                <label data-i18n="login_password">Mật khẩu</label>
+                <input type="password" id="login-password" class="form-control" placeholder="••••••" required>
+            </div>
+            <button type="submit" class="btn btn-primary" style="margin-top:8px" data-i18n="login_btn">Đăng nhập</button>
+        </form>
+        <!-- Language Selector on Login -->
+        <div class="lang-selector-login">
+            <select id="lang-select-login" class="lang-select" onchange="setLang(this.value)">
+                <option value="vi">🇻🇳 Tiếng Việt</option>
+                <option value="en">🇬🇧 English</option>
+            </select>
+        </div>
+    </div>
+</div>
+
+<!-- ====================================================================
+     CHANGE PASSWORD MODAL
+     ==================================================================== -->
+<div id="change-password-modal" class="modal" style="display:none">
+    <div class="modal-content">
+        <h3 data-i18n="change_pw_title">Đổi mật khẩu</h3>
+        <p class="text-muted" data-i18n="change_pw_required">Bạn cần đổi mật khẩu mặc định trước khi tiếp tục.</p>
+        <form onsubmit="handleChangePassword(event)">
+            <div class="form-group">
+                <label data-i18n="current_password">Mật khẩu hiện tại</label>
+                <input type="password" id="cp-current" class="form-control">
+            </div>
+            <div class="form-group">
+                <label data-i18n="new_password">Mật khẩu mới</label>
+                <input type="password" id="cp-new" class="form-control">
+            </div>
+            <div class="form-group">
+                <label data-i18n="confirm_password">Xác nhận mật khẩu</label>
+                <input type="password" id="cp-confirm" class="form-control">
+            </div>
+            <button type="submit" class="btn btn-primary" data-i18n="change_pw_btn">Đổi mật khẩu</button>
+        </form>
+    </div>
+</div>
+
+<!-- ====================================================================
+     DASHBOARD (matches TX layout: topbar + sidebar + content)
+     ==================================================================== -->
+<div id="dashboard" class="dashboard">
+
+    <!-- Topbar -->
+    <div class="topbar">
+        <div class="brand">
+            <img src="/static/logo.png" alt="BMC" class="header-logo">
+            <div>
+                <div class="brand-name">BMC iNET-11A</div>
+                <div class="brand-sub" data-i18n="brand_sub">Giám sát thiết bị nhận dữ liệu</div>
+            </div>
+        </div>
+        <div class="topbar-actions">
+            <!-- Language Selector -->
+            <select id="lang-select" class="lang-select" onchange="setLang(this.value)">
+                <option value="vi">🇻🇳 Tiếng Việt</option>
+                <option value="en">🇬🇧 English</option>
+            </select>
+            <span class="user-info">👤 <span id="user-display">admin</span></span>
+            <button class="btn btn-outline btn-sm" onclick="showChangePasswordModal()" data-i18n="change_password">Đổi mật khẩu</button>
+            <button class="btn btn-outline btn-sm" onclick="handleLogout()" data-i18n="logout">Đăng xuất</button>
+        </div>
+    </div>
+
+    <div class="main-content">
+        <!-- Sidebar -->
+        <div class="sidebar">
+            <div class="nav-item active" data-page="device">
+                <span class="icon">📡</span> <span data-i18n="nav_device">Thiết bị</span>
+            </div>
+            <div class="nav-item" data-page="logs">
+                <span class="icon">📋</span> <span data-i18n="nav_logs">Nhật ký nhận</span>
+            </div>
+            <div class="nav-item" data-page="push-logs">
+                <span class="icon">📤</span> <span data-i18n="nav_push_logs">Nhật ký đẩy</span>
+            </div>
+            <div class="sidebar-divider"></div>
+            <div class="sidebar-label" data-i18n="group_video">🎥 Video</div>
+            <div class="nav-item" style="display:none" data-page="video-logs">
+                <span class="icon">📹</span> <span data-i18n="nav_video_logs">Video Logs</span>
+            </div>
+            <div class="sidebar-divider"></div>
+            <div class="sidebar-label" data-i18n="group_monitoring">📊 Giám sát</div>
+            <div class="nav-item" style="display:none" data-page="syslog-logs">
+                <span class="icon">📊</span> <span data-i18n="nav_syslog_logs">SysLog Logs</span>
+            </div>
+            <div class="nav-item" style="display:none" data-page="snmptrap-logs">
+                <span class="icon">🔔</span> <span data-i18n="nav_snmptrap_logs">SNMP Logs</span>
+            </div>
+        </div>
+
+        <!-- Content Area -->
+        <div class="content">
+
+            <!-- ============================================================ -->
+            <!-- DEVICE PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-device" class="page active">
+                <h1 class="page-title" data-i18n="page_device">Thiết bị nhận (RX)</h1>
+
+                <!-- Stats Cards -->
+                <div class="stats-grid" id="stats-cards">
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-cyan)">📥</div>
+                        <div class="stat-value" id="stat-today">0</div>
+                        <div class="stat-label" data-i18n="stat_today">File nhận hôm nay</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-green)">✅</div>
+                        <div class="stat-value" id="stat-success">0</div>
+                        <div class="stat-label" data-i18n="stat_success">Thành công</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-red)">❌</div>
+                        <div class="stat-value" id="stat-failed">0</div>
+                        <div class="stat-label" data-i18n="stat_failed">Thất bại</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-purple)">📦</div>
+                        <div class="stat-value" id="stat-total">0</div>
+                        <div class="stat-label" data-i18n="stat_total">Tổng file</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-green)">📤</div>
+                        <div class="stat-value" id="stat-push-ok">0</div>
+                        <div class="stat-label" data-i18n="stat_push_ok">Push thành công</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon" style="color:var(--accent-red)">⚠️</div>
+                        <div class="stat-value" id="stat-push-fail">0</div>
+                        <div class="stat-label" data-i18n="stat_push_fail">Push thất bại</div>
+                    </div>
+                </div>
+
+                <!-- Service Status -->
+                <div class="card" style="margin-top:24px">
+                    <div class="card-title" data-i18n="services_title">Trạng thái dịch vụ</div>
+                    <div id="service-list" class="service-list">
+                        <!-- populated by JS -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- ============================================================ -->
+            <!-- LOGS PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-logs" class="page">
+                <h1 class="page-title" data-i18n="page_logs">Nhật ký nhận file</h1>
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn btn-outline btn-sm" style="color:#ef4444;border-color:#ef4444" onclick="clearLogs('receive_logs', loadLogs)" data-i18n="btn_clear_logs">🗑️ Làm sạch dữ liệu</button></div>
+
+                <!-- Filters -->
+                <div class="card filter-card" style="margin-bottom:16px">
+                    <div class="card-title" data-i18n="filter_title">Bộ lọc</div>
+                    <div class="filters-grid">
+                        <div class="form-group">
+                            <label data-i18n="filter_status">Trạng thái</label>
+                            <select id="filter-status" class="form-control" onchange="loadLogs()">
+                                <option value="" data-i18n="filter_all">Tất cả</option>
+                                <option value="SUCCESS" data-i18n="filter_success">Thành công</option>
+                                <option value="FAILED" data-i18n="filter_failed">Thất bại</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_date_from">Từ ngày</label>
+                            <input type="date" id="filter-date-from" class="form-control" onchange="loadLogs()">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_date_to">Đến ngày</label>
+                            <input type="date" id="filter-date-to" class="form-control" onchange="loadLogs()">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_file_type">Loại file</label>
+                            <select id="filter-file-type" class="form-control" onchange="loadLogs()">
+                                <option value="" data-i18n="filter_all">Tất cả</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_search">Tìm kiếm</label>
+                            <input type="text" id="filter-search" class="form-control" placeholder="Tên file..."
+                                   oninput="debounceSearch()">
+                        </div>
+                        <div class="form-group" style="align-self:end">
+                            <button onclick="clearFilters()" class="btn btn-ghost" data-i18n="filter_clear">Xóa bộ lọc</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Logs Table -->
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0">
+                            <span data-i18n="logs_title">Danh sách file</span>
+                            <span id="logs-total" class="badge">0</span>
+                        </div>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table" id="logs-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th data-i18n="col_time">Thời gian</th>
+                                    <th data-i18n="col_filename">Tên file</th>
+                                    <th data-i18n="col_size">Kích thước</th>
+                                    <th data-i18n="col_type">Loại</th>
+                                    <th data-i18n="col_status">Trạng thái</th>
+                                </tr>
+                            </thead>
+                            <tbody id="logs-body">
+                            </tbody>
+                        </table>
+                    </div>
+                    <!-- Pagination -->
+                    <div class="pagination" id="pagination">
+                    </div>
+                </div>
+            </div>
+
+            <!-- ============================================================ -->
+            <!-- PUSH LOGS PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-push-logs" class="page">
+                <h1 class="page-title" data-i18n="page_push_logs">Nhật ký đẩy file lên Server</h1>
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn btn-outline btn-sm" style="color:#ef4444;border-color:#ef4444" onclick="clearLogs('push_logs', loadPushLogs)" data-i18n="btn_clear_logs">🗑️ Làm sạch dữ liệu</button></div>
+
+                <!-- Filters -->
+                <div class="card filter-card" style="margin-bottom:16px">
+                    <div class="card-title" data-i18n="filter_title">Bộ lọc</div>
+                    <div class="filters-grid">
+                        <div class="form-group">
+                            <label data-i18n="filter_status">Trạng thái</label>
+                            <select id="push-filter-status" class="form-control" onchange="loadPushLogs()">
+                                <option value="" data-i18n="filter_all">Tất cả</option>
+                                <option value="SUCCESS" data-i18n="filter_success">Thành công</option>
+                                <option value="FAILED" data-i18n="filter_failed">Thất bại</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_date_from">Từ ngày</label>
+                            <input type="date" id="push-filter-date-from" class="form-control" onchange="loadPushLogs()">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_date_to">Đến ngày</label>
+                            <input type="date" id="push-filter-date-to" class="form-control" onchange="loadPushLogs()">
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="filter_search">Tìm kiếm</label>
+                            <input type="text" id="push-filter-search" class="form-control" placeholder="Tên file..." oninput="debouncePushSearch()">
+                        </div>
+                        <div class="form-group" style="align-self:end">
+                            <button onclick="clearPushFilters()" class="btn btn-ghost" data-i18n="filter_clear">Xóa bộ lọc</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Push Logs Table -->
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0">
+                            <span data-i18n="push_logs_title">Danh sách file đẩy</span>
+                            <span id="push-logs-total" class="badge">0</span>
+                        </div>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th data-i18n="col_time">Thời gian</th>
+                                    <th data-i18n="col_filename">Tên file</th>
+                                    <th data-i18n="col_size">Kích thước</th>
+                                    <th data-i18n="col_status">Trạng thái</th>
+                                    <th data-i18n="col_error">Lỗi</th>
+                                    <th data-i18n="col_action">Hành động</th>
+                                </tr>
+                            </thead>
+                            <tbody id="push-logs-body">
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination" id="push-pagination"></div>
+                </div>
+            </div>
+
+            <!-- ============================================================ -->
+            <!-- VIDEO LOGS PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-video-logs" class="page">
+                <h1 class="page-title" data-i18n="page_video_logs">Video Streaming Logs</h1>
+
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadVideoLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="video-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface, var(--bg-secondary));padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================ -->
+            <!-- SYSLOG LOGS PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-syslog-logs" class="page">
+                <h1 class="page-title" data-i18n="page_syslog_logs">SysLog Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadSyslogLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="syslog-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface, var(--bg-secondary));padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+            <!-- ============================================================ -->
+            <!-- SNMP TRAP LOGS PAGE -->
+            <!-- ============================================================ -->
+            <div id="page-snmptrap-logs" class="page">
+                <h1 class="page-title" data-i18n="page_snmptrap_logs">SNMP Trap Forwarder Logs</h1>
+                <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                        <div class="card-title" style="margin:0" data-i18n="video_journal_title">Journal Output</div>
+                        <button class="btn btn-outline btn-sm" onclick="loadSnmptrapLogs()" data-i18n="btn_refresh">🔄 Làm mới</button>
+                    </div>
+                    <pre id="snmptrap-logs-output" class="journal-output" style="max-height:500px;overflow:auto;background:var(--surface, var(--bg-secondary));padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;color:var(--text-muted)">Đang tải...</pre>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="toast"></div>
+
+<script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
+
+    <!-- Clear Logs Password Modal -->
+    <div id="clear-logs-modal" style="display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.5);z-index:9999;align-items:center;justify-content:center">
+        <div style="background:var(--card-bg,#1e293b);padding:24px;border-radius:12px;min-width:360px;box-shadow:0 8px 32px rgba(0,0,0,0.4)">
+            <h3 style="margin-top:0;color:var(--text-primary,#f1f5f9)" data-i18n="btn_clear_logs">🗑️ Làm sạch dữ liệu</h3>
+            <p style="color:var(--text-secondary,#94a3b8)" data-i18n="clear_logs_prompt">Nhập mật khẩu admin để xác nhận xóa dữ liệu:</p>
+            <input type="password" id="clear-logs-password" style="width:100%;padding:8px 12px;border-radius:6px;border:1px solid var(--border,#334155);background:var(--input-bg,#0f172a);color:var(--text-primary,#f1f5f9);margin-bottom:16px;box-sizing:border-box" />
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+                <button class="btn btn-outline btn-sm" onclick="closeClearModal()" data-i18n="btn_cancel">Hủy</button>
+                <button class="btn btn-outline btn-sm" style="color:#ef4444;border-color:#ef4444" onclick="confirmClearLogs()" data-i18n="btn_confirm_delete">Xác nhận xóa</button>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

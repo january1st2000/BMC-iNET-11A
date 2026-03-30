@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+import socketserver
+import socket
+import struct
+import json
+import hashlib
+import time
+import logging
+import sys
+import uuid
+import sqlite3
+
+# ==============================================================================
+# CẤU HÌNH
+# ==============================================================================
+DB_PATH = '/home/bmc/core/data-diode/web/diode.db'
+
+# Thông tin của RX Proxy (data diode internal link)
+DIODE_TARGET_IP = "10.10.2.3"
+DIODE_TARGET_PORT = 2002
+
+# Defaults (overridden by DB)
+LISTEN_HOST = "0.0.0.0"
+LISTEN_PORT = 8888
+FINAL_SERVER_IP = "192.168.2.72"
+FINAL_SERVER_PORT = 8888
+
+# Thêm độ trễ ngắn để tránh bão gói tin
+DELAY_NEXT_CHUNK = 200
+
+# Các hằng số giao thức
+PKG_TYPE_START = 0
+PKG_TYPE_DATA = 1
+PKG_TYPE_END = 2
+HEADER_FORMAT = '!B16sI'
+CHUNK_SIZE = 8900
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(name)s - %(levelname)s: %(message)s',
+                    stream=sys.stdout)
+
+
+def load_config_from_db():
+    """Load TCP forwarder config from shared diode.db."""
+    global LISTEN_PORT, FINAL_SERVER_IP, FINAL_SERVER_PORT
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        rows = conn.execute("SELECT config_key, config_value FROM server_config").fetchall()
+        conn.close()
+        cfg = {r[0]: r[1] for r in rows}
+        LISTEN_PORT = int(cfg.get('tcp_listen_port', LISTEN_PORT))
+        FINAL_SERVER_IP = cfg.get('tcp_target_ip', FINAL_SERVER_IP)
+        FINAL_SERVER_PORT = int(cfg.get('tcp_target_port', FINAL_SERVER_PORT))
+        logging.info(f"Config loaded: listen={LISTEN_PORT}, target={FINAL_SERVER_IP}:{FINAL_SERVER_PORT}")
+    except Exception as e:
+        logging.warning(f"Could not load config from DB, using defaults: {e}")
+
+# ==============================================================================
+# CÁC HÀM GỬI GÓI TIN (Tương tự inet-send.py)
+# ==============================================================================
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+def send_start_packet(stream_id, stream_md5):
+    """Gửi gói START cho một luồng TCP."""
+    logging.info(f"Starting new TCP stream session: {stream_id}")
+    start_packet = json.dumps({
+        'p': stream_id,
+        's': -1,  # Dùng -1 để báo hiệu đây là một luồng (stream), không phải file
+        't': PKG_TYPE_START,
+        'h': stream_md5,
+        # Thêm thông tin về đích đến để RX Proxy biết cần kết nối tới đâu
+        'stream_target': f"{FINAL_SERVER_IP}:{FINAL_SERVER_PORT}"
+    }).encode()
+    for _ in range(3): # Gửi 3 lần để đảm bảo nhận được
+        sock.sendto(start_packet, (DIODE_TARGET_IP, DIODE_TARGET_PORT))
+        time.sleep(0.01)
+
+def send_data_packet(stream_md5_bytes, chunk, count):
+    """Gửi gói DATA nhị phân."""
+    header = struct.pack(HEADER_FORMAT, PKG_TYPE_DATA, stream_md5_bytes, count)
+    binary_packet = header + chunk
+    sock.sendto(binary_packet, (DIODE_TARGET_IP, DIODE_TARGET_PORT))
+
+def send_end_packet(stream_id, stream_md5, count):
+    """Gửi gói END cho một luồng TCP."""
+    logging.info(f"Ending TCP stream session: {stream_id}")
+    end_packet = json.dumps({
+        'p': stream_id,
+        't': PKG_TYPE_END,
+        'c': count,
+        'h': stream_md5
+    }).encode()
+    for _ in range(3): # Gửi 3 lần để đảm bảo nhận được
+        sock.sendto(end_packet, (DIODE_TARGET_IP, DIODE_TARGET_PORT))
+        time.sleep(0.01)
+
+# ==============================================================================
+# TCP SERVER HANDLER
+# ==============================================================================
+class TCPStreamHandler(socketserver.BaseRequestHandler):
+    """
+    Handler được tạo ra cho mỗi kết nối TCP từ client.
+    """
+    def handle(self):
+        client_ip, client_port = self.client_address
+        logging.info(f"Accepted TCP connection from {client_ip}:{client_port}")
+
+        # TỐI ƯU 2: Dùng UUID để tạo định danh và hash an toàn, hiệu quả hơn
+        stream_uuid = uuid.uuid4()
+        # Dùng 16 bytes đầu của UUID làm hash (khớp với 16s trong struct)
+        stream_hash_bytes = stream_uuid.bytes
+        stream_hash_hex = stream_uuid.hex
+        stream_id = f"tcp_stream_{stream_uuid}"
+        
+        # Gửi gói START để báo cho RX Proxy chuẩn bị
+        send_start_packet(stream_id, stream_hash_hex)
+        
+        count = 0
+        try:
+            while True:
+                data = self.request.recv(CHUNK_SIZE)
+                if not data:
+                    break
+                
+                # Gửi dữ liệu vừa đọc được qua Diode
+                send_data_packet(stream_hash_bytes, data, count)
+                count += 1
+        except Exception as e:
+            logging.error(f"Error during TCP stream from {client_ip}:{client_port}: {e}")
+        finally:
+            # Gửi gói END để báo cho RX Proxy kết thúc
+            send_end_packet(stream_id, stream_hash_hex, count)
+            logging.info(f"Closed TCP connection from {client_ip}:{client_port}")
+
+# ==============================================================================
+# HÀM MAIN
+# ==============================================================================
+if __name__ == "__main__":
+    load_config_from_db()
+    server = socketserver.ThreadingTCPServer((LISTEN_HOST, LISTEN_PORT), TCPStreamHandler)
+    logging.info(f"TCP to Diode gateway listening on {LISTEN_HOST}:{LISTEN_PORT}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logging.info("Shutting down the server.")
+        server.shutdown()

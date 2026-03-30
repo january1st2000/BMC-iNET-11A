@@ -1,0 +1,12 @@
+[Unit]
+Description=Diode SysLog RX Forwarder (from 1021 to 192.168.2.47:514)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat -d -d UDP4-LISTEN:1021,fork UDP4-DATAGRAM:192.168.2.47:514
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target

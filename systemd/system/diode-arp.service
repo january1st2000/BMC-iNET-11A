@@ -1,0 +1,13 @@
+[Unit]
+Description=Set static ARP for Data Diode RX
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Đường dẫn /sbin/ip có thể khác tùy OS (có thể là /usr/sbin/ip), bạn có thể gõ 'which ip' để check
+ExecStart=/sbin/ip neigh replace 10.10.2.3 lladdr 00:e0:4c:aa:2c:bd dev enp1s0 nud permanent
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

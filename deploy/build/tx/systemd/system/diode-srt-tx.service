@@ -1,0 +1,14 @@
+[Unit]
+Description=SRT to UDP Media Gateway for Data Diode (1001)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Cháº¡y ffmpeg Ä‘á»ƒ lÃ m gateway
+ExecStart=/usr/bin/ffmpeg -hide_banner -loglevel error -i "srt://0.0.0.0:9000?mode=listener" -c copy -f mpegts udp://10.10.2.3:1001
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

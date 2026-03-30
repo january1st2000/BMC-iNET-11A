@@ -1,0 +1,13 @@
+[Unit]
+Description=BMC iNET-11A QoS Bandwidth Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/bmc/core/data-diode/core/tx/diode-qos.sh apply enp1s0 1000 30 40 10 15 5
+ExecStop=/home/bmc/core/data-diode/core/tx/diode-qos.sh remove enp1s0
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

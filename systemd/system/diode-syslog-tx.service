@@ -1,0 +1,11 @@
+[Unit]
+Description=Diode SysLog TX Forwarder (UDP Port 514 to 1021)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat -d -d UDP4-LISTEN:514,fork UDP4-DATAGRAM:10.10.2.3:1021
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

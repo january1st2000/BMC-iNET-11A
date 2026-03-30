@@ -1,0 +1,15 @@
+[Unit]
+Description=BMC iNET-11A Web Management Interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bmc
+WorkingDirectory=/home/bmc/core/data-diode/web
+ExecStart=/usr/bin/python3 /home/bmc/core/data-diode/web/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
